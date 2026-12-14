@@ -106,7 +106,10 @@ class YoloRosNode:
         self.image_topic = str(rospy.get_param("~image_topic", "/camera/color/image_raw")).strip()
         self.allow_non_rgb_input = bool(rospy.get_param("~allow_non_rgb_input", False))
         self._last_bad_encoding_log = rospy.Time(0)
-        self.image_sub = rospy.Subscriber(self.image_topic, Image, self.image_callback2)
+        # queue_size=1 + large buffer: always work on the newest frame (an unlimited queue let the detector fall behind
+        # the 30 fps camera; 2026-12-14, PRIME study panel lag)
+        self.image_sub = rospy.Subscriber(self.image_topic, Image, self.image_callback2, queue_size=1,
+                                          buff_size=2 ** 25, tcp_nodelay=True)
         self.finger_position_sub = rospy.Subscriber("/j2n6s300_driver/out/finger_position", FingerPosition, self.finger_position_callback)
         self.head_position_sub = rospy.Subscriber("/head_position", String, self.head_position_callback)
         self.keyboard_state_sub = rospy.Subscriber("/keyboard_state", String, self.keyboard_state_callback)
@@ -852,12 +855,15 @@ class YoloRosNode:
         # Publish debug images + structured detections (always)
         try:
             ros_image_with_dots = self.bridge.cv2_to_imgmsg(image_with_dots, "bgr8")
+            ros_image_with_dots.header = data.header  # the camera frame's stamp: end-to-end delay is measurable
             self.image_with_dots_pub.publish(ros_image_with_dots)
 
             ros_image_with_grid = self.bridge.cv2_to_imgmsg(image_with_grid, "bgr8")
+            ros_image_with_grid.header = data.header
             self.image_with_grid_pub.publish(ros_image_with_grid)
 
             ros_image = self.bridge.cv2_to_imgmsg(annotated_frame, "bgr8")
+            ros_image.header = data.header
             self.image_pub.publish(ros_image)
 
             # Publish masks only when explicitly enabled and computed
@@ -870,6 +876,7 @@ class YoloRosNode:
 
             payload = {
                 "stamp": rospy.Time.now().to_sec(),
+                "image_stamp": data.header.stamp.to_sec(),
                 "workspace_bbox_xyxy": workspace_bbox,
                 "grid_bbox_xyxy": grid_bbox,
                 "grid_crop_top_ratio": self.grid_crop_top_ratio,
